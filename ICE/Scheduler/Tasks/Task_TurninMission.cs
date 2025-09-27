@@ -4,7 +4,9 @@ using ICE.Sounds;
 using ICE.Ui;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using static Dalamud.Interface.Utility.Raii.ImRaii;
@@ -26,9 +28,22 @@ namespace ICE.Scheduler.Tasks
         {
             var id = CosmicHelper.CurrentLunarMission;
 
-            if (id == 0)
+			if (id == 0)
             {
-                if (Mission_Settings.StopAfterCurrent)
+				if (!FlashWindow.ApplicationIsActivated())
+				{
+					var flashInfo = new FlashWindow.FLASHWINFO
+					{
+						cbSize = (uint)Marshal.SizeOf<FlashWindow.FLASHWINFO>(),
+						uCount = uint.MaxValue,
+						dwTimeout = 0,
+						dwFlags = FlashWindow.FLASHW_ALL | FlashWindow.FLASHW_TIMERNOFG,
+						hwnd = Process.GetCurrentProcess().MainWindowHandle,
+					};
+					FlashWindow.Flash(flashInfo);
+				}
+
+				if (Mission_Settings.StopAfterCurrent)
                 {
                     IceLogging.Debug($"Stop after current was enabled. Stopping now", "[Task Turnin]");
                     SchedulerMain.State = IceState.Idle;
@@ -42,9 +57,11 @@ namespace ICE.Scheduler.Tasks
                     {
                         _ = SoundPlayer.PlaySoundAsync();
                     }
-                    return true;
+
+					return true;
                 }
-                else
+
+				else
                 {
                     IceLogging.Debug($"Stop after current wasn't enabled. Grabbing another mission", "[Task Turnin]");
                     SchedulerMain.State = IceState.Start;
@@ -57,7 +74,20 @@ namespace ICE.Scheduler.Tasks
             }
             else
             {
-                var critical = CosmicHelper.SheetMissionDict[id].Attributes.HasFlag(MissionAttributes.Critical);
+				if (!FlashWindow.ApplicationIsActivated())
+				{
+					var flashInfo = new FlashWindow.FLASHWINFO
+					{
+						cbSize = (uint)Marshal.SizeOf<FlashWindow.FLASHWINFO>(),
+						uCount = uint.MaxValue,
+						dwTimeout = 0,
+						dwFlags = FlashWindow.FLASHW_ALL | FlashWindow.FLASHW_TIMERNOFG,
+						hwnd = Process.GetCurrentProcess().MainWindowHandle,
+					};
+					FlashWindow.Flash(flashInfo);
+				}
+
+				var critical = CosmicHelper.SheetMissionDict[id].Attributes.HasFlag(MissionAttributes.Critical);
                 PreviousMissionId = id;
 
                 if (critical)
