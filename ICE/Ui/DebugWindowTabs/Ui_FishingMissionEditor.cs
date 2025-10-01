@@ -20,6 +20,12 @@ namespace ICE.Ui.DebugWindowTabs
         private static uint newBaitIdForName = 0;
         private static string selectedBaitFromDict = "";
         private static string selectedFishFromDict = "";
+        private static string baitSearchText = "";
+        private static string fishSearchText = "";
+
+        private static int baitCurrentPage = 0;
+        private static int fishCurrentPage = 0;
+        private static int itemsPerPage = 5;
 
         public static void Draw()
         {
@@ -32,6 +38,7 @@ namespace ICE.Ui.DebugWindowTabs
                         GatheringUtil.FishingPreset[mission.Key] = new()
                         {
                             FishingPreset = new(),
+                            AmountRequired = 0,
                             Baits = new(),
                             RequiredFish = new(),
                         };
@@ -58,7 +65,22 @@ namespace ICE.Ui.DebugWindowTabs
                 }
             }
 
+            ImGui.SameLine();
+            if (ImGui.Button("Copy All Mission IDs"))
+            {
+                var missionIds = string.Join(",", GatheringUtil.FishingPreset.Keys.OrderBy(x => x));
+                ImGui.SetClipboardText(missionIds);
+                Svc.Chat.Print($"All mission IDs copied to clipboard! ({GatheringUtil.FishingPreset.Count} missions)");
+            }
+
+            ImGui.SameLine();
+
+            ImGui.SetNextItemWidth(100);
+            ImGui.InputInt("Items per page", ref itemsPerPage);
+            if (itemsPerPage < 1) itemsPerPage = 1;
+            if (itemsPerPage > 50) itemsPerPage = 50;
             ImGui.Separator();
+
 
             if (ImGui.BeginTable("Fishing Mission Editor", 2, ImGuiTableFlags.Resizable | ImGuiTableFlags.SizingFixedFit))
             {
@@ -112,6 +134,17 @@ namespace ICE.Ui.DebugWindowTabs
                         CosmicHelper.SheetMissionDict.TryGetValue(SelectedMission, out var mission))
                     {
                         ImGui.Text($"Editing Mission: [{SelectedMission}] {mission.Name}");
+                        string attribute = string.Join(", ", mission.Attributes);
+                        ImGui.Text($"Mission Attributes: {attribute}");
+                        ImGui.Separator();
+
+                        // Amount Required Section
+                        ImGui.Text("Amount Required:");
+                        ImGui.SetNextItemWidth(100);
+                        ImGui.InputInt("##AmountRequired", ref missionData.AmountRequired);
+                        ImGui.Text("Unique Fish:");
+                        ImGui.SameLine();
+                        ImGui.Checkbox("##UniqueFish", ref missionData.UniqueFish);
                         ImGui.Separator();
 
                         // Fishing Preset Section
@@ -120,7 +153,7 @@ namespace ICE.Ui.DebugWindowTabs
 
                         // Add new preset item
                         ImGui.SetNextItemWidth(200);
-                        ImGui.InputText("##NewPresetItem", ref newPresetItem, 100);
+                        ImGui.InputText("##NewPresetItem", ref newPresetItem, 3000);
                         ImGui.SameLine();
                         if (ImGui.Button("Add Preset Item") && !string.IsNullOrEmpty(newPresetItem))
                         {
@@ -158,58 +191,109 @@ namespace ICE.Ui.DebugWindowTabs
                         // Add bait from dictionary
                         ImGui.Text("Add from MoonBaits Dictionary:");
                         ImGui.SetNextItemWidth(250);
-                        if (ImGui.BeginCombo("##SelectBaitFromDict", selectedBaitFromDict))
+                        ImGui.InputText("##BaitSearch", ref baitSearchText, 100);
+                        ImGui.SameLine();
+                        if (ImGui.Button("Search Baits"))
                         {
-                            foreach (var baitEntry in GatheringUtil.MoonBaits.OrderBy(x => x.Key))
+                            ImGui.OpenPopup("BaitSelector");
+                        }
+
+                        if (ImGui.BeginPopup("BaitSelector"))
+                        {
+                            ImGui.Text("Search and select bait:");
+                            ImGui.SetNextItemWidth(300);
+                            ImGui.InputText("##BaitSearchInPopup", ref baitSearchText, 100);
+
+                            ImGui.Separator();
+
+                            // Filter baits based on search text
+                            var filteredBaits = GatheringUtil.MoonBaits
+                                .Where(x => string.IsNullOrEmpty(baitSearchText) ||
+                                           x.Key.ToLower().Contains(baitSearchText.ToLower()))
+                                .OrderBy(x => x.Key)
+                                .ToList();
+
+                            int totalPages = (int)Math.Ceiling((double)filteredBaits.Count / itemsPerPage);
+                            if (totalPages == 0) totalPages = 1;
+
+                            // Reset to first page if current page is out of bounds
+                            if (baitCurrentPage >= totalPages) baitCurrentPage = 0;
+
+                            // Display current page items
+                            var pagedBaits = filteredBaits
+                                .Skip(baitCurrentPage * itemsPerPage)
+                                .Take(itemsPerPage);
+
+                            foreach (var baitEntry in pagedBaits)
                             {
-                                bool isSelected = selectedBaitFromDict == baitEntry.Key;
-                                if (ImGui.Selectable($"{baitEntry.Key} ({baitEntry.Value.Count} IDs)", isSelected))
+                                if (ImGui.Selectable($"{baitEntry.Key} ({baitEntry.Value.Count} IDs)"))
                                 {
                                     selectedBaitFromDict = baitEntry.Key;
+                                    baitCurrentPage = 0; // Reset page on selection
+                                    ImGui.CloseCurrentPopup();
                                 }
                             }
-                            ImGui.EndCombo();
-                        }
-                        ImGui.SameLine();
-                        if (ImGui.Button("Add Selected Bait") && !string.IsNullOrEmpty(selectedBaitFromDict))
-                        {
-                            if (GatheringUtil.MoonBaits.TryGetValue(selectedBaitFromDict, out var baitIds))
-                            {
-                                if (!missionData.Baits.ContainsKey(selectedBaitFromDict))
-                                {
-                                    missionData.Baits[selectedBaitFromDict] = new List<uint>();
-                                }
 
-                                // Add all IDs from the dictionary entry
-                                foreach (var baitId in baitIds)
+                            ImGui.Separator();
+
+                            // Pagination controls
+                            ImGui.Text($"Page {baitCurrentPage + 1} of {totalPages} ({filteredBaits.Count} total results)");
+
+                            if (ImGui.Button("< Previous") && baitCurrentPage > 0)
+                            {
+                                baitCurrentPage--;
+                            }
+                            ImGui.SameLine();
+                            if (ImGui.Button("Next >") && baitCurrentPage < totalPages - 1)
+                            {
+                                baitCurrentPage++;
+                            }
+                            ImGui.SameLine();
+                            if (ImGui.Button("First"))
+                            {
+                                baitCurrentPage = 0;
+                            }
+                            ImGui.SameLine();
+                            if (ImGui.Button("Last"))
+                            {
+                                baitCurrentPage = totalPages - 1;
+                            }
+
+                            ImGui.EndPopup();
+                        }
+
+                        // Show selected bait and add button
+                        if (!string.IsNullOrEmpty(selectedBaitFromDict))
+                        {
+                            ImGui.Text($"Selected: {selectedBaitFromDict}");
+                            ImGui.SameLine();
+                            if (ImGui.Button("Add Selected Bait"))
+                            {
+                                if (GatheringUtil.MoonBaits.TryGetValue(selectedBaitFromDict, out var baitIds))
                                 {
-                                    if (!missionData.Baits[selectedBaitFromDict].Contains(baitId))
+                                    if (!missionData.Baits.ContainsKey(selectedBaitFromDict))
                                     {
-                                        missionData.Baits[selectedBaitFromDict].Add(baitId);
+                                        missionData.Baits[selectedBaitFromDict] = new List<uint>();
                                     }
+
+                                    // Add all IDs from the dictionary entry
+                                    foreach (var baitId in baitIds)
+                                    {
+                                        if (!missionData.Baits[selectedBaitFromDict].Contains(baitId))
+                                        {
+                                            missionData.Baits[selectedBaitFromDict].Add(baitId);
+                                        }
+                                    }
+                                    selectedBaitFromDict = "";
+                                    baitSearchText = "";
                                 }
-                                selectedBaitFromDict = "";
                             }
-                        }
-
-                        ImGui.Separator();
-                        ImGui.Text("Add Custom Bait:");
-
-                        // Add new bait manually
-                        ImGui.SetNextItemWidth(150);
-                        ImGui.InputText("Bait Name##NewBaitName", ref newBaitName, 50);
-                        ImGui.SameLine();
-                        ImGui.SetNextItemWidth(100);
-                        ImGui.InputUInt("Bait ID##NewBaitIdForName", ref newBaitIdForName);
-                        ImGui.SameLine();
-                        if (ImGui.Button("Add Bait") && !string.IsNullOrEmpty(newBaitName) && newBaitIdForName > 0)
-                        {
-                            if (!missionData.Baits.ContainsKey(newBaitName))
+                            ImGui.SameLine();
+                            if (ImGui.Button("Clear Selection"))
                             {
-                                missionData.Baits[newBaitName] = new List<uint>();
+                                selectedBaitFromDict = "";
+                                baitSearchText = "";
                             }
-                            missionData.Baits[newBaitName].Add(newBaitIdForName);
-                            newBaitIdForName = 0;
                         }
 
                         // List existing bait categories and IDs
@@ -290,58 +374,130 @@ namespace ICE.Ui.DebugWindowTabs
                         ImGui.InputText("Category##NewCategoryForDict", ref newFishCategory, 50);
                         ImGui.SameLine();
                         ImGui.SetNextItemWidth(250);
-                        if (ImGui.BeginCombo("##SelectFishFromDict", selectedFishFromDict))
+                        ImGui.InputText("##FishSearch", ref fishSearchText, 100);
+                        ImGui.SameLine();
+                        if (ImGui.Button("Search Fish"))
                         {
-                            foreach (var fishEntry in GatheringUtil.MoonFish.OrderBy(x => x.Key))
+                            ImGui.OpenPopup("FishSelector");
+                        }
+
+                        // Replace the FishSelector popup section with this:
+                        if (ImGui.BeginPopup("FishSelector"))
+                        {
+                            ImGui.Text("Search and select fish:");
+                            ImGui.SetNextItemWidth(300);
+                            ImGui.InputText("##FishSearchInPopup", ref fishSearchText, 100);
+
+                            ImGui.Separator();
+
+                            // Filter fish based on search text
+                            var filteredFish = GatheringUtil.MoonFish
+                                .Where(x => string.IsNullOrEmpty(fishSearchText) ||
+                                           x.Key.ToLower().Contains(fishSearchText.ToLower()))
+                                .OrderBy(x => x.Key)
+                                .ToList();
+
+                            int totalPages = (int)Math.Ceiling((double)filteredFish.Count / itemsPerPage);
+                            if (totalPages == 0) totalPages = 1;
+
+                            // Reset to first page if current page is out of bounds
+                            if (fishCurrentPage >= totalPages) fishCurrentPage = 0;
+
+                            // Display current page items
+                            var pagedFish = filteredFish
+                                .Skip(fishCurrentPage * itemsPerPage)
+                                .Take(itemsPerPage);
+
+                            foreach (var fishEntry in pagedFish)
                             {
-                                bool isSelected = selectedFishFromDict == fishEntry.Key;
-                                if (ImGui.Selectable($"{fishEntry.Key} ({fishEntry.Value.Count} IDs)", isSelected))
+                                if (ImGui.Selectable($"{fishEntry.Key} ({fishEntry.Value.Count} IDs)"))
                                 {
                                     selectedFishFromDict = fishEntry.Key;
+                                    fishCurrentPage = 0; // Reset page on selection
+                                    ImGui.CloseCurrentPopup();
                                 }
                             }
-                            ImGui.EndCombo();
-                        }
-                        ImGui.SameLine();
-                        if (ImGui.Button("Add Selected Fish") && !string.IsNullOrEmpty(newFishCategory) && !string.IsNullOrEmpty(selectedFishFromDict))
-                        {
-                            if (GatheringUtil.MoonFish.TryGetValue(selectedFishFromDict, out var fishIds))
-                            {
-                                if (!missionData.RequiredFish.ContainsKey(newFishCategory))
-                                {
-                                    missionData.RequiredFish[newFishCategory] = new List<uint>();
-                                }
 
-                                // Add all IDs from the dictionary entry
-                                foreach (var fishId in fishIds)
+                            ImGui.Separator();
+
+                            // Pagination controls
+                            ImGui.Text($"Page {fishCurrentPage + 1} of {totalPages} ({filteredFish.Count} total results)");
+
+                            if (ImGui.Button("< Previous##Fish") && fishCurrentPage > 0)
+                            {
+                                fishCurrentPage--;
+                            }
+                            ImGui.SameLine();
+                            if (ImGui.Button("Next >##Fish") && fishCurrentPage < totalPages - 1)
+                            {
+                                fishCurrentPage++;
+                            }
+                            ImGui.SameLine();
+                            if (ImGui.Button("First##Fish"))
+                            {
+                                fishCurrentPage = 0;
+                            }
+                            ImGui.SameLine();
+                            if (ImGui.Button("Last##Fish"))
+                            {
+                                fishCurrentPage = totalPages - 1;
+                            }
+
+                            ImGui.EndPopup();
+                        }
+
+                        // Show selected fish and add button
+                        // Show selected fish and add button
+                        if (!string.IsNullOrEmpty(selectedFishFromDict))
+                        {
+                            ImGui.Text($"Selected: {selectedFishFromDict}");
+
+                            ImGui.SameLine();
+                            if (ImGui.Button("Add Selected Fish"))
+                            {
+                                if (GatheringUtil.MoonFish.TryGetValue(selectedFishFromDict, out var fishIds))
                                 {
-                                    if (!missionData.RequiredFish[newFishCategory].Contains(fishId))
+                                    // Use the fish name as category if no category specified
+                                    string categoryToUse = string.IsNullOrEmpty(newFishCategory) ? selectedFishFromDict : newFishCategory;
+
+                                    if (!missionData.RequiredFish.ContainsKey(categoryToUse))
                                     {
-                                        missionData.RequiredFish[newFishCategory].Add(fishId);
+                                        missionData.RequiredFish[categoryToUse] = new List<uint>();
                                     }
+
+                                    // Add all IDs from the dictionary entry
+                                    int addedCount = 0;
+                                    foreach (var fishId in fishIds)
+                                    {
+                                        if (!missionData.RequiredFish[categoryToUse].Contains(fishId))
+                                        {
+                                            missionData.RequiredFish[categoryToUse].Add(fishId);
+                                            addedCount++;
+                                        }
+                                    }
+
+                                    // Show feedback
+                                    if (addedCount > 0)
+                                    {
+                                        Svc.Chat.Print($"Added {addedCount} fish ID(s) to category '{categoryToUse}'");
+                                    }
+                                    else
+                                    {
+                                        Svc.Chat.Print($"All fish IDs already exist in category '{categoryToUse}'");
+                                    }
+
+                                    selectedFishFromDict = "";
+                                    fishSearchText = "";
+                                    newFishCategory = ""; // Clear category after adding
                                 }
-                                selectedFishFromDict = "";
                             }
-                        }
 
-                        ImGui.Separator();
-                        ImGui.Text("Add Custom Fish:");
-
-                        // Add new fish category manually
-                        ImGui.SetNextItemWidth(150);
-                        ImGui.InputText("Category##NewCategory", ref newFishCategory, 50);
-                        ImGui.SameLine();
-                        ImGui.SetNextItemWidth(100);
-                        ImGui.InputUInt("Fish ID##NewFishId", ref newFishId);
-                        ImGui.SameLine();
-                        if (ImGui.Button("Add Fish") && !string.IsNullOrEmpty(newFishCategory) && newFishId > 0)
-                        {
-                            if (!missionData.RequiredFish.ContainsKey(newFishCategory))
+                            ImGui.SameLine();
+                            if (ImGui.Button("Clear Selection##Fish"))
                             {
-                                missionData.RequiredFish[newFishCategory] = new List<uint>();
+                                selectedFishFromDict = "";
+                                fishSearchText = "";
                             }
-                            missionData.RequiredFish[newFishCategory].Add(newFishId);
-                            newFishId = 0;
                         }
 
                         // List existing fish categories and fish
@@ -446,6 +602,9 @@ namespace ICE.Ui.DebugWindowTabs
                 }
                 sb.AppendLine("\t\t},");
 
+                // Export AmountRequired
+                sb.AppendLine($"\t\tAmountRequired = {preset.Value.AmountRequired},");
+
                 // Export Baits
                 sb.AppendLine("\t\tBaits = new Dictionary<string, List<uint>>()");
                 sb.AppendLine("\t\t{");
@@ -507,12 +666,16 @@ namespace ICE.Ui.DebugWindowTabs
 
             // Export FishingPreset list
             sb.AppendLine("\tFishingPreset = new List<string>()");
-            sb.AppendLine("\t{");
+            sb.AppendLine("\t\t\t{");
             foreach (var item in preset.FishingPreset)
             {
-                sb.AppendLine($"\t\t\"{item}\",");
+                sb.AppendLine($"\t\t\t\t\"{item}\",");
             }
-            sb.AppendLine("\t},");
+            sb.AppendLine("\t\t\t},");
+
+            // Export AmountRequired
+            sb.AppendLine($"\tAmountRequired = {preset.AmountRequired},");
+            sb.AppendLine($"\tUniqueFish = {preset.UniqueFish.ToString().ToLower()},");
 
             // Export Baits
             sb.AppendLine("\tBaits = new Dictionary<string, List<uint>>()");
@@ -535,12 +698,12 @@ namespace ICE.Ui.DebugWindowTabs
             foreach (var category in preset.RequiredFish.OrderBy(x => x.Key))
             {
                 sb.AppendLine($"\t\t[\"{category.Key}\"] = new List<uint>()");
-                sb.AppendLine("\t\t{");
+                sb.AppendLine("\t\t\t\t{");
                 foreach (var fish in category.Value.OrderBy(x => x))
                 {
-                    sb.AppendLine($"\t\t\t{fish},");
+                    sb.AppendLine($"\t\t\t\t\t{fish},");
                 }
-                sb.AppendLine("\t\t},");
+                sb.AppendLine("\t\t\t\t},");
             }
             sb.AppendLine("\t},");
 

@@ -43,12 +43,18 @@ namespace ICE.Scheduler.Tasks
 					FlashWindow.Flash(flashInfo);
 				}
 
-				if (Mission_Settings.StopAfterCurrent)
+				if (P.AutoHook.Installed)
+                {
+                    P.AutoHook.DeleteAllAnonymousPresets();
+                }
+
+                if (Mission_Settings.StopAfterCurrent)
                 {
                     IceLogging.Debug($"Stop after current was enabled. Stopping now", "[Task Turnin]");
                     SchedulerMain.State = IceState.Idle;
                     Mission_Settings.StopAfterCurrent = false;
                     P.TaskManager.Tasks.Clear();
+
                     if (C.RemoveAfterGold)
                     {
                         P.TaskManager.Enqueue(() => GoldCheck());
@@ -104,6 +110,14 @@ namespace ICE.Scheduler.Tasks
                 }
                 else if (GenericHelpers.TryGetAddonMaster<WKSMissionInfomation>("WKSMissionInfomation", out var missionInfo) && missionInfo.IsAddonReady)
                 {
+                    if (Player.JobId == 18 && Svc.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.Gathering])
+                    {
+                        if (EzThrottler.Throttle("Stop fishing so we can turn in this mission!", 2000))
+                            Task_DualClass.StopFishing();
+
+                        return false;
+                    }
+
                     if (EzThrottler.Throttle("Turning in mission"))
                         missionInfo.Report();
                 }

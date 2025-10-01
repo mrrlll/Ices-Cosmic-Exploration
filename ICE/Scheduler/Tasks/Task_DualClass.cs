@@ -2,6 +2,7 @@
 using ECommons.GameHelpers;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Component.GUI;
+using ICE.Config;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -17,13 +18,22 @@ namespace ICE.Scheduler.Tasks
         public static void Enqueue()
         {
             Task_CheckScore.Enqueue();
-            P.TaskManager.Enqueue(() => CheckMaterials(), "Checking status for dual craft missions");
+            P.TaskManager.Enqueue(() => CheckMaterials(), "Checking status for dual craft missions", Utils.TaskConfig);
         }
 
         private static unsafe bool? CheckMaterials()
         {
+            if (P.Artisan.IsBusy())
+            {
+                if (EzThrottler.Throttle("Waiting for artisan to finish making macro's...", 3000))
+                    IceLogging.Debug("Waiting for artisan to finish making macros");
+
+                return false;
+            }
+
             var id = CosmicHelper.CurrentLunarMission;
             var mission = CosmicHelper.SheetMissionDict[id];
+            var missionConfig = C.MissionConfig[id];
             var crafterJobId = mission.Jobs.Where(x => CosmicHelper.CrafterJobList.Contains(x)).FirstOrDefault();
             var gatheringJobId = mission.Jobs.Where(x => CosmicHelper.GatheringJobList.Contains(x)).FirstOrDefault();
 
@@ -33,7 +43,23 @@ namespace ICE.Scheduler.Tasks
             var itemId = mainCraft.ItemId;
 
             var gatherProfileId = C.MissionConfig[id].GatherProfileId;
-            var dualCraftAmount = C.GatherSettings[gatherProfileId].DualClassCraftAmount;
+            var dualCraftAmount = 3;
+
+            if (missionConfig.TurninGold || missionConfig.AutoTurnin)
+            {
+                // Currently, gold needs x3 of the items
+                dualCraftAmount = 3;
+            }
+            else if (missionConfig.TurninSilver)
+            {
+                // Currently, silver needs x2 of the items
+                dualCraftAmount = 2;
+            }
+            if (PlayerHelper.GetItemCount(mainCraft.ItemId, out var craftAmount) && craftAmount >= dualCraftAmount)
+            {
+                // Anything extra after we initial crafts, really just want to only craft x1
+                dualCraftAmount = 1;
+            }
 
             foreach (var requiredItem in mainCraft.RequiredItems)
             {
@@ -47,6 +73,7 @@ namespace ICE.Scheduler.Tasks
                     // This means we've ran out of crates. Going to just exit out and abandon
                     SchedulerMain.State = IceState.AbandonMission;
                     P.TaskManager.Tasks.Clear();
+                    IceLogging.Info("We've ran out of crates. Proceeding to turnin/abandon mission");
                     return true;
                 }
                 else
@@ -60,6 +87,7 @@ namespace ICE.Scheduler.Tasks
                     {
                         // We don't have enough to craft. So going to actually exit out and enter the gathering state.
                         IceLogging.Info("We don't have enough to craft the dual class item, so proceeding to gather");
+                        P.TaskManager.Tasks.Clear();
                         P.TaskManager.Insert(() => CheckGatheringState(), "Checking the current state of gathering");
                         return true;
                     }
@@ -80,6 +108,10 @@ namespace ICE.Scheduler.Tasks
                     if (EzThrottler.Throttle("Closing Gathering Window"))
                         ECommons.Automation.Callback.Fire(gather, true, -1);
                 }
+                else if (Player.JobId == 18)
+                {
+                    StopFishing();
+                }
                 return false;
             }
 
@@ -96,6 +128,7 @@ namespace ICE.Scheduler.Tasks
                 P.Artisan.CraftItem(recipeId, dualCraftAmount);
                 P.TaskManager.Tasks.Clear();
                 InsertArtisanWait();
+                IceLogging.Info($"Told artisan to craft {dualCraftAmount} of the following recipe: {recipeId}");
                 return true;
             }
             else
@@ -104,12 +137,15 @@ namespace ICE.Scheduler.Tasks
                 P.Artisan.CraftItem(recipeId, 1);
                 P.TaskManager.Tasks.Clear();
                 InsertArtisanWait();
+                IceLogging.Info($"Told Artisan to craft 1 item of the following recipe: {recipeId}");
                 return true;
             }
         }
 
         private static unsafe bool? CheckGatheringState()
         {
+            string handle = "[Task_DualClass | Check Gather State]";
+
             IceLogging.Debug("Starting 'Check Gather State'");
 
             var id = CosmicHelper.CurrentLunarMission;
@@ -128,7 +164,7 @@ namespace ICE.Scheduler.Tasks
             }
             else if (GenericHelpers.TryGetAddonMaster<Gathering>("Gathering", out var gatheringAddon))
             {
-                IceLogging.Info($"We're currently in the middle of gathering, so going to just swap over to interacting with the gathering node");
+                IceLogging.Info($"We're currently in the middle of gathering, so going to just swap over to interacting with the gathering node", handle);
                 P.TaskManager.Enqueue(() => GatheringInteraction(), "Interacting with the gathering node");
                 return true;
             }
@@ -144,7 +180,7 @@ namespace ICE.Scheduler.Tasks
 
                 if (selfRepairGather)
                 {
-                    IceLogging.Info("You have enabled self repair, and you are need in repair. throwing in task to repair self", "[Task_DualClass | Check Gather State]");
+                    IceLogging.Info("You have enabled self repair, and you are need in repair. throwing in task to repair self", handle);
                     P.TaskManager.EnqueueMulti
                     (
                         new(Task_Repair.OpenSelfRepair, "Opening the self repair window"),
@@ -154,10 +190,29 @@ namespace ICE.Scheduler.Tasks
                 }
 
                 // Us getting here means that we're fresh into the node gathering. So just going to queue up the rest of the gathering process.
-                IceLogging.Info("You've gotten to this point so. Queueing up checking the gathering location, pathing to node, and navmesh movement", "[Task_DualClass | Check Gather State]");
+                IceLogging.Info("You've gotten to this point so. Queueing up checking the gathering location, pathing to node, and navmesh movement", handle);
                 P.TaskManager.Enqueue(() => CheckGatherLocation(), "Checking Gathering Location Info");
                 P.TaskManager.Enqueue(() => PathToNode(), "Pathing to the gathering node");
                 P.TaskManager.Enqueue(() => NavmeshMovement(), "Navmesh moving to the node, then checking for targetability");
+                return true;
+            }
+            else if (Player.JobId == 18)
+            {
+                IceLogging.Info("We're on a fishing job, so going fishing.", handle);
+                bool selfRepairGather = C.SelfRepairGather && PlayerHelper.NeedsRepair(C.RepairPercent);
+
+                if (selfRepairGather)
+                {
+                    IceLogging.Info("You have enabled self repair, and you are need in repair. throwing in task to repair self", "[Task_DualClass | Check Gather State]");
+                    P.TaskManager.EnqueueMulti
+                    (
+                        new(Task_Repair.OpenSelfRepair, "Opening the self repair window"),
+                        new(Task_Repair.SelfRepair, "Executing the self repair"),
+                        new(Task_Repair.CloseRepair, "Closing Self Repair")
+                    );
+                }
+
+                P.TaskManager.Enqueue(() => FishingCheck(), "Checking to see what to fish for");
                 return true;
             }
 
@@ -197,6 +252,9 @@ namespace ICE.Scheduler.Tasks
         {
             P.TaskManager.Insert(() => WaitingForArtisan(), "Waiting for artisan to finish", Utils.TaskConfig);
         }
+
+        #region Gathering
+
         public static bool? CheckGatherLocation()
         {
             var zoneId = Player.Territory;
@@ -262,8 +320,8 @@ namespace ICE.Scheduler.Tasks
         }
         private static bool? NavmeshMovement()
         {
-            var zoneId = Player.Territory;
             var missionEntry = CosmicHelper.CurrentMissionInfo;
+            var zoneId = missionEntry.TerritoryId;
             var missionFlag = missionEntry.MapPosition;
             var gatherInfo = GatheringUtil.MoonGatherLocations[zoneId][missionFlag];
             var location = gatherInfo[Mission_Settings.nodeCounter];
@@ -463,8 +521,164 @@ namespace ICE.Scheduler.Tasks
                 IceLogging.Info("No longer executing a gathering action", "[Task Gather: Wait To Gather]");
                 return true;
             }
-            
+
             return false;
         }
+
+        #endregion
+
+        #region Fishing
+
+        private static unsafe bool? FishingCheck()
+        {
+            string handle = "[Dual Class: Fishing Check]";
+
+            if (CosmicHelper.CurrentBait == 0)
+            {
+                if (EzThrottler.Throttle("Equipping bait"))
+                {
+                    foreach (var bait in GatheringUtil.MoonBaits)
+                    {
+                        foreach (var baitId in bait.Value)
+                        {
+                            if (PlayerHelper.GetItemCount(baitId, out var count) && count > 0)
+                            {
+                                P.AutoHook.SwapBaitById(baitId);
+                                IceLogging.Debug($"Telling it to equip bait ID: {baitId}", handle);
+                                return false;
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
+            else if (EzThrottler.Throttle("Making sure we're facing to fishing hole", 1000))
+            {
+                var facePos = Vector3.Zero;
+                var currentPos = Player.Position;
+                var missionZone = CosmicHelper.CurrentMissionInfo.TerritoryId;
+                var currentFlag = CosmicHelper.CurrentMissionInfo.MapPosition;
+
+                IceLogging.Debug($"Mission Zone {missionZone} | Current Flag {currentFlag}");
+
+                foreach (var fishingSpot in GatheringUtil.MoonFishingLocations[missionZone][currentFlag])
+                {
+                    if (Player.DistanceTo(fishingSpot.FishingSpot) < 2)
+                    {
+                        facePos = fishingSpot.FacePosition;
+                        IceLogging.Debug($"Found! Telling it to face toward: {facePos}");
+                        break;
+                    }
+                }
+
+                if (facePos != Vector3.Zero)
+                {
+                    IceLogging.Debug($"Action! Telling it to face toward: {facePos}");
+                    ActionManager.Instance()->AutoFaceTargetPosition(&facePos);
+                }
+
+                return false;
+            }
+            else if (!Svc.Condition[ConditionFlag.Gathering])
+            {
+                if (EzThrottler.Throttle("Starting to fish", 1000))
+                {
+                    IceLogging.Debug("Telling it to start fishing", handle);
+                    ActionManager.Instance()->UseAction(ActionType.Action, 289);
+                }
+                return false;
+            }
+            else
+            {
+                // Means we are fishing, all we need to do is enable autohook then wait for us to get the amount of fish we need
+                P.AutoHook.SetPluginState(true);
+                IceLogging.Info("We're starting to fish. So kicking it over to checking the fish items", handle);
+                P.TaskManager.Insert(() => CheckItems(), "Checking for items to meet the quantity set", Utils.TaskConfig);
+                return true;
+            }
+        }
+
+        private static unsafe bool? CheckItems()
+        {
+            string handle = "[Dual Class: Check Items]";
+
+            if (!Svc.Condition[ConditionFlag.Gathering])
+            {
+                IceLogging.Info("We've stopped fishing for some reason... going to go back and check if we have enough of the materials, or just ran out of bait", handle);
+                P.TaskManager.Tasks.Clear();
+                return true;
+            }
+            else
+            {
+                // Currently in the middle of gathering here. Going to check for just general item progress.
+                var mission = CosmicHelper.CurrentMissionInfo;
+                if (EzThrottler.Throttle("Checking for current item count"))
+                {
+                    var mainCraft = mission.Crafts_Main.Values.FirstOrDefault();
+                    var missionConfig = C.MissionConfig[CosmicHelper.CurrentLunarMission];
+
+                    // Need to really figure out what all we need... 
+                    // If going for gold, should really only need x3 of the item
+                    // If going for silver, should really only need x2 of the item
+                    // Once we get the initial multiplier amount, should only go for x1 more for the crafts
+
+                    var itemAmount = 1;
+                    if (missionConfig.TurninGold || missionConfig.AutoTurnin)
+                    {
+                        // Currently, gold needs x3 of the items
+                        itemAmount = 3;
+                    }
+                    else if (missionConfig.TurninSilver)
+                    {
+                        // Currently, silver needs x2 of the items
+                        itemAmount = 2;
+                    }
+                    if (PlayerHelper.GetItemCount(mainCraft.ItemId, out var craftAmount) && craftAmount >= itemAmount)
+                    {
+                        // Anything extra after we initial crafts, really just want to only craft x1
+                        itemAmount = 1;
+                    }
+                    if (EzThrottler.Throttle("Item Multiplier Amount", 5000))
+                    {
+                        IceLogging.Info($"[Fishing] Item Multiplier: {itemAmount}", handle ,debugOnly: true);
+                    }
+
+                    foreach (var requiredItem in mainCraft.RequiredItems)
+                    {
+                        uint crateId = 48233;
+                        var materialItemId = requiredItem.Key;
+                        var amountNeeded = requiredItem.Value;
+                        if (materialItemId == crateId) continue;
+                        amountNeeded = amountNeeded * itemAmount; // This is to make sure the multiplier is there if needing to craft multiple (aka if 7 * 3 for gold)
+
+                        if (PlayerHelper.GetItemCount(materialItemId, out var mainItemCount) && mainItemCount < amountNeeded)
+                        {
+                            if (EzThrottler.Throttle("Item Count Checker", 5000))
+                            {
+                                IceLogging.Debug($"We still need {materialItemId}, so still fishing", handle);
+                            }
+                        }
+                        else
+                        {
+                            IceLogging.Info($"Current Amount: {mainItemCount} | Amount needed: {amountNeeded} is complete", debugOnly: true);
+                            StopFishing();
+                        }
+                    }
+                }
+
+                return false;
+            }
+        }
+
+        public static unsafe void StopFishing()
+        {
+            if (EzThrottler.Throttle("Telling it to stop fishing"))
+            {
+                P.AutoHook.SetPluginState(false);
+                ActionManager.Instance()->UseAction(ActionType.Action, 299);
+            }
+        }
+
+        #endregion
     }
 }
